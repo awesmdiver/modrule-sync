@@ -32,7 +32,7 @@ var msReconcileWarned = false;
 var msRankedNames = [];       // Sort screen, top -> bottom = highest -> lowest priority
 var msUnrankedNames = [];
 var msOriginalRankedOrder = []; // snapshot for the "Priority order" restore button
-var msTags = new Map();       // name -> 'from-author' | 'hand-adjusted' (ranked panel display only)
+var msTags = new Map();       // name -> 'from-author' | 'own-rank' | 'hand-adjusted' (ranked panel display only)
 var msEnabled = new Map();    // name -> boolean, seeded from the end-user's own file, user-editable
 var msSelected = new Set();   // keys are `${panel}:${name}`
 var msLastClicked = null;     // { panel, name } -- shift-click anchor
@@ -159,8 +159,19 @@ function msRenderReport() {
   document.getElementById('bucketExactCount').textContent = msReport.exact.length + ' mods';
   document.getElementById('bucketNormalizedCount').textContent = msReport.normalized.length + ' mods';
   document.getElementById('bucketReviewCount').textContent = msReport.review.length + ' mods';
+  // Of the New mods bucket, the ones the player already ranked themselves keep that rank (below the
+  // author's) -- see ModruleSyncEngine.buildSortState. Same rule, counted here so this line stays true.
+  var ownRanked = msReport.newMods.filter(function (n) {
+    var e = msUserRules[n];
+    return ModruleSyncEngine.hasOwnRank(e) && e.enabled !== false;
+  }).length;
   document.getElementById('bucketNewCount').textContent =
-    msReport.newMods.length + ' mods — not in the author’s file, left exactly as they are. Nothing to do here.';
+    msReport.newMods.length + ' mods — not in the author’s file, left exactly as they are.'
+    + (ownRanked > 0
+      ? ' ' + ownRanked + ' of your own ranked mod' + (ownRanked === 1 ? '' : 's') + ' keep'
+        + (ownRanked === 1 ? 's its' : ' their') + ' rank, below the author’s.'
+      : '')
+    + ' Nothing to do here.';
 
   var exactList = document.getElementById('bucketExactList');
   exactList.innerHTML = '';
@@ -168,6 +179,20 @@ function msRenderReport() {
     var d = document.createElement('div');
     d.textContent = m.userName;
     exactList.appendChild(d);
+  });
+
+  // Disabled mods (see match-engine.js's `disabled` bucket): one quiet line, list behind "show list",
+  // same pattern as the two matched buckets above. Hidden when there are none.
+  var disabledNames = msReport.disabled || [];
+  document.getElementById('bucketDisabled').classList.toggle('hidden', disabledNames.length === 0);
+  document.getElementById('bucketDisabledCount').textContent =
+    disabledNames.length + ' disabled mod' + (disabledNames.length === 1 ? '' : 's') + ' left as they are';
+  var disabledList = document.getElementById('bucketDisabledList');
+  disabledList.innerHTML = '';
+  disabledNames.slice().sort(function (a, b) { return a.localeCompare(b); }).forEach(function (name) {
+    var d = document.createElement('div');
+    d.textContent = name;
+    disabledList.appendChild(d);
   });
 
   var normList = document.getElementById('bucketNormalizedList');
@@ -270,6 +295,18 @@ function msRenderReconcile() {
       nameEl.className = 'reconcile-row__name';
       nameEl.textContent = row.status === 'confirmed' ? (row.chosenAuthorName || top.authorName) : top.authorName;
       candDiv.appendChild(nameEl);
+
+      // Why an upgrade pair matched: "4k to 2k: an upgrade" (the resolution word is ignored when
+      // scoring, see match-engine.js scoreFor). Only for the candidate actually shown.
+      var shownName = nameEl.textContent;
+      var shownCand = row.candidates.filter(function (c) { return c.authorName === shownName; })[0];
+      if (shownCand && shownCand.resolutionChange) {
+        var rc = shownCand.resolutionChange;
+        var resNote = document.createElement('div');
+        resNote.className = 'reconcile-row__multi';
+        resNote.textContent = rc.from + ' to ' + rc.to + ': ' + (rc.upgrade ? 'an upgrade' : 'a smaller version');
+        candDiv.appendChild(resNote);
+      }
 
       if (row.status === 'pending' && row.candidates.length > 1) {
         var multi = document.createElement('div');
@@ -480,23 +517,13 @@ document.getElementById('reconcileContinueBtn').addEventListener('click', functi
 
 // ---------- Sort screen ----------
 function initializeSortState() {
-  var rankedEntries = [];
-  msReport.exact.forEach(function (m) { rankedEntries.push({ name: m.userName, priority: m.priority, tag: 'from-author' }); });
-  msReport.normalized.forEach(function (m) { rankedEntries.push({ name: m.userName, priority: m.priority, tag: 'from-author' }); });
-  msReport.review.forEach(function (r) {
-    if (r.status === 'confirmed' && r.chosenAuthorName) {
-      rankedEntries.push({ name: r.userName, priority: (r.chosenPriority != null ? r.chosenPriority : -1), tag: 'from-author' });
-    }
-  });
-  // Highest author priority first -- same descending order PGModManager::compareMods uses for real.
-  rankedEntries.sort(function (a, b) { return b.priority - a.priority; });
-
-  msRankedNames = rankedEntries.map(function (e) { return e.name; });
+  // Author matches first, then the player's own already-ranked mods below them (see
+  // ModruleSyncEngine.buildSortState for the rule and why).
+  var state = ModruleSyncEngine.buildSortState(msUserRules, msReport);
+  msRankedNames = state.ranked;
   msOriginalRankedOrder = msRankedNames.slice();
-  msTags = new Map();
-  rankedEntries.forEach(function (e) { msTags.set(e.name, e.tag); });
+  msTags = state.tags;
 
-  var rankedSet = new Set(msRankedNames);
   // Real data, director's own live testing (2026-09-06): of 1559 unranked mods in a real export, 497
   // were `patchable: false` in the user's own uploaded file -- vortex-collection-tools' own Load
   // Order Editor already determined, from real mesh/shader data, that these could never be patched
@@ -509,11 +536,8 @@ function initializeSortState() {
   // mod excluded here (and never a ranked match either) gets NO entry at all in the final downloaded
   // file -- exactly what pgpApplyImportedModrules's own "a name with no entry is left completely
   // untouched" already expects for a mod that was never a real patch candidate to begin with.
-  msUnrankedNames = Object.keys(msUserRules).filter(function (name) {
-    if (rankedSet.has(name)) return false;
-    var entry = msUserRules[name];
-    return !(entry && entry.patchable === false);
-  });
+  // (That patchable:false filter, and leaving disabled mods out, now live in buildSortState.)
+  msUnrankedNames = state.unranked;
 
   msEnabled = new Map();
   Object.keys(msUserRules).forEach(function (name) {
@@ -525,8 +549,13 @@ function initializeSortState() {
   msLastClicked = null;
 
   document.getElementById('sortLead').textContent =
-    'Priorities are pre-filled from the author’s file. The ' + msUnrankedNames.length
-    + ' mod' + (msUnrankedNames.length === 1 ? '' : 's') + ' the author’s file didn’t include land'
+    'Priorities are pre-filled from the author’s file. '
+    + (state.ownRankedCount > 0
+      ? state.ownRankedCount + ' of your own ranked mod' + (state.ownRankedCount === 1 ? '' : 's')
+        + ' keep' + (state.ownRankedCount === 1 ? 's its' : ' their') + ' rank, below the author’s. The '
+        + msUnrankedNames.length + ' other mod' + (msUnrankedNames.length === 1 ? '' : 's')
+      : 'The ' + msUnrankedNames.length + ' mod' + (msUnrankedNames.length === 1 ? '' : 's'))
+    + ' the author’s file didn’t include land'
     + (msUnrankedNames.length === 1 ? 's' : '') + ' on the right, same as PGPatcher’s own real "new mod" state —'
     + ' drag any of them into the ranked list to give them a priority; leave them where they are otherwise.';
 
@@ -640,8 +669,9 @@ function msRenderList(panel) {
       var tag = msTags.get(name);
       if (tag) {
         var tagEl = document.createElement('span');
-        tagEl.className = 'pgp-row__tag ' + (tag === 'from-author' ? 'pgp-row__tag--applied' : 'pgp-row__tag--adjusted');
-        tagEl.textContent = tag === 'from-author' ? 'from author' : 'hand-adjusted';
+        tagEl.className = 'pgp-row__tag ' + (tag === 'from-author' ? 'pgp-row__tag--applied'
+          : tag === 'own-rank' ? 'pgp-row__tag--own' : 'pgp-row__tag--adjusted');
+        tagEl.textContent = tag === 'from-author' ? 'from author' : tag === 'own-rank' ? 'your own rank' : 'hand-adjusted';
         row.appendChild(tagEl);
       }
     }
@@ -806,7 +836,7 @@ document.getElementById('sortContinueBtn').addEventListener('click', function ()
 function msBuildDownload() {
   var enabledObj = {};
   msEnabled.forEach(function (v, k) { enabledObj[k] = v; });
-  var finalRules = ModruleSyncEngine.buildFinalRules(msUserRules, msRankedNames, msUnrankedNames, enabledObj);
+  var finalRules = ModruleSyncEngine.buildFinalRules(msUserRules, msRankedNames, msUnrankedNames, enabledObj, msReport.disabled || []);
   var json = JSON.stringify(finalRules, null, 2);
   var blob = new Blob([json], { type: 'application/json' });
   if (msDownloadUrl) URL.revokeObjectURL(msDownloadUrl);

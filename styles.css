@@ -171,6 +171,7 @@ h2 { font-size: 16px; margin: 0 0 4px; }
 .pgp-row__tag { font-size: 10.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px; flex: none; }
 .pgp-row__tag--applied { background: var(--success-bg); color: var(--success); }
 .pgp-row__tag--adjusted { background: var(--accent-bg); color: var(--accent); }
+.pgp-row__tag--own { background: rgba(154, 161, 176, 0.12); color: var(--text-muted); }
 .pgp-row__toggle { flex: none; width: 14px; height: 14px; border-radius: 3px; border: 1.5px solid var(--border-strong); cursor: pointer; background: transparent; position: relative; }
 .pgp-row__toggle.enabled { border-color: var(--nav); }
 .pgp-row__toggle.enabled::after { content: ""; position: absolute; left: 3px; top: 0px; width: 4px; height: 8px; border: solid var(--nav); border-width: 0 2px 2px 0; transform: rotate(45deg); }

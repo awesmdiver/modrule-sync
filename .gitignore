@@ -1,3 +1,7 @@
+# This repo is public: the board's queue, build prompts and handoffs stay on the director's PC
+# (director, 2026-12-02). The lines below are kept for the board's own checks.
+prompts/
+
 prompts/handoff-latest.md
 prompts/handoffs/
 
@@ -15,3 +19,15 @@ prompts/.board-index.sqlite*
 
 # Per-item handoff snapshots (claude-workflow-board) -- which archived handoff belongs to which item
 prompts/.item-handoffs/
+
+# Every handoff the board has seen, by content (claude-workflow-board) -- how an item finds its own handoff
+prompts/.handoff-store/
+
+# Rolling backups of the board's own files (claude-workflow-board) -- never committed
+prompts/.state-backups/
+
+# Previous copy of a board-owned file (claude-workflow-board) -- never committed
+prompts/*.bak
+
+# A board-owned file that could not be read, kept untouched (claude-workflow-board) -- never committed
+prompts/*.broken-*

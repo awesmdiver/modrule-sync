@@ -330,6 +330,54 @@ var ModruleSyncEngine = (function () {
     return out;
   }
 
+  // A real priority the player set themselves: a number that isn't PGPatcher's -1 "unranked".
+  function hasOwnRank(entry) {
+    return !!entry && typeof entry.priority === 'number' && entry.priority >= 0;
+  }
+
+  // The sort screen's starting state, as pure data (app.js's initializeSortState renders it).
+  // Ranked list = author-matched mods (highest author priority first), then -- director's call,
+  // 2026-10-25, real files: 33 hand-ranked mods with no author counterpart were coming out at -1 --
+  // every mod the player had already ranked themselves that the author's file did NOT claim, kept
+  // in the player's own order (highest own priority first), BELOW every author match so the
+  // author's order still wins. Only enabled, non-`patchable:false` mods with a real own priority
+  // qualify; anything the player left at -1 or disabled stays where it always was.
+  // Unranked = every other user mod except `patchable:false` ones (see app.js for why those are
+  // dropped entirely).
+  function buildSortState(userRules, report) {
+    var matched = [];
+    report.exact.forEach(function (m) { matched.push({ name: m.userName, priority: m.priority }); });
+    report.normalized.forEach(function (m) { matched.push({ name: m.userName, priority: m.priority }); });
+    report.review.forEach(function (r) {
+      if (r.status === 'confirmed' && r.chosenAuthorName) {
+        matched.push({ name: r.userName, priority: (r.chosenPriority != null ? r.chosenPriority : -1) });
+      }
+    });
+    // Highest author priority first -- same descending order PGModManager::compareMods uses for real.
+    matched.sort(function (a, b) { return b.priority - a.priority; });
+    var matchedSet = new Set(matched.map(function (e) { return e.name; }));
+
+    var own = Object.keys(userRules).filter(function (name) {
+      if (matchedSet.has(name)) return false;
+      var entry = userRules[name];
+      return hasOwnRank(entry) && entry.enabled !== false && entry.patchable !== false;
+    });
+    own.sort(function (a, b) { return userRules[b].priority - userRules[a].priority; });
+
+    var tags = new Map();
+    matched.forEach(function (e) { tags.set(e.name, 'from-author'); });
+    own.forEach(function (name) { tags.set(name, 'own-rank'); });
+
+    var ranked = matched.map(function (e) { return e.name; }).concat(own);
+    var rankedSet = new Set(ranked);
+    var unranked = Object.keys(userRules).filter(function (name) {
+      if (rankedSet.has(name)) return false;
+      var entry = userRules[name];
+      return !(entry && entry.patchable === false);
+    });
+    return { ranked: ranked, unranked: unranked, tags: tags, ownRankedCount: own.length };
+  }
+
   // Parses an uploaded file's raw text into a modrules.json-shaped object, or throws a plain,
   // user-facing Error -- never lets a raw JSON.parse SyntaxError or a silent wrong-shape reach the
   // UI unexplained.
@@ -356,6 +404,11 @@ var ModruleSyncEngine = (function () {
     buildMatchReport: buildMatchReport,
     removeCandidateEverywhere: removeCandidateEverywhere,
     buildFinalRules: buildFinalRules,
+    hasOwnRank: hasOwnRank,
+    buildSortState: buildSortState,
     parseModrulesJson: parseModrulesJson,
   };
 })();
+
+// Lets Node load this file for tests (tests/own-rank.test.js); a plain no-op in the browser.
+if (typeof module !== 'undefined' && module.exports) module.exports = ModruleSyncEngine;

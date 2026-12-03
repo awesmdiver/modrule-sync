@@ -26,17 +26,22 @@ assert.deepStrictEqual(s.ranked, ['Alpha Textures', 'Bravo Meshes', 'My Hand Ran
 assert.strictEqual(s.ownRankedCount, 2);
 assert.strictEqual(s.tags.get('Alpha Textures'), 'from-author');
 assert.strictEqual(s.tags.get('My Hand Ranked High'), 'own-rank');
-// Unranked and disabled stay unranked; patchable:false stays out entirely.
-assert.deepStrictEqual(s.unranked.slice().sort(), ['Left Unranked', 'Ranked But Disabled']);
+// Unranked stays unranked; patchable:false stays out entirely.
+assert.deepStrictEqual(s.unranked.slice().sort(), ['Left Unranked']);
+// A disabled mod the report puts in `disabled` is in neither list (never shown, never ranked).
+assert.ok(report.disabled.indexOf('Ranked But Disabled') !== -1);
+assert.ok(s.ranked.indexOf('Ranked But Disabled') === -1);
+assert.ok(s.unranked.indexOf('Ranked But Disabled') === -1);
 
-var out = E.buildFinalRules(user, s.ranked, s.unranked, {});
+var out = E.buildFinalRules(user, s.ranked, s.unranked, {}, report.disabled);
 // Author-matched output is unchanged from before (still the top two, same order).
 assert.strictEqual(out['Alpha Textures'].priority, 4);
 assert.strictEqual(out['Bravo Meshes'].priority, 3);
 assert.strictEqual(out['My Hand Ranked High'].priority, 2);
 assert.strictEqual(out['My Hand Ranked Low'].priority, 1);
 assert.strictEqual(out['Left Unranked'].priority, -1);
-assert.strictEqual(out['Ranked But Disabled'].priority, -1);
+// Written back exactly as the player's file had it (priority 30, still disabled).
+assert.strictEqual(out['Ranked But Disabled'].priority, 30);
 assert.ok(!('Ranked Not Patchable' in out));
 // enabled / meshesignored untouched.
 assert.strictEqual(out['Alpha Textures'].meshesignored, true);
@@ -45,7 +50,7 @@ assert.strictEqual(out['Ranked But Disabled'].enabled, false);
 
 // A mod dragged into ranked stays ranked; one dragged out is unranked.
 var ranked = s.ranked.filter(function (n) { return n !== 'My Hand Ranked Low'; }).concat(['Left Unranked']);
-var unranked = ['Ranked But Disabled', 'My Hand Ranked Low'];
+var unranked = ['My Hand Ranked Low'];
 var out2 = E.buildFinalRules(user, ranked, unranked, {});
 assert.strictEqual(out2['Left Unranked'].priority, 1);
 assert.strictEqual(out2['My Hand Ranked Low'].priority, -1);

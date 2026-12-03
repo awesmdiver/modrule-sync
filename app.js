@@ -537,6 +537,32 @@ function msKey(panel, name) { return panel + ':' + name; }
 function msPanelList(panel) { return panel === 'ranked' ? msRankedNames : msUnrankedNames; }
 function msPanelId(panel, suffix) { return panel + suffix; }
 
+// New Mods grouping (director's live-testing ask, 2026-12-02): names containing one of these terms
+// are the ones most likely worth a manual look for PGPatcher, so they sort to the top of the panel.
+// Plain case-insensitive SUBSTRING test on purpose, never a word-boundary regex: a real mod is named
+// `...withParallax(Author's Choice)...`, with no break before "Parallax".
+var MS_RELEVANT_TERMS = ['pbr', 'enb', 'parallax', 'complex material'];
+function msIsLikelyRelevant(name) {
+  var lower = name.toLowerCase();
+  return MS_RELEVANT_TERMS.some(function (term) { return lower.indexOf(term) !== -1; });
+}
+
+// Render-time order for a panel. Ranked is the array as-is (its order IS the priority). New Mods is a
+// sorted COPY: likely-relevant names A-Z, then everything else A-Z. msUnrankedNames itself is never
+// touched here. Returns { names, dividerAt } where dividerAt is the index of the first "other" name,
+// or -1 when one of the two groups is empty (no divider then).
+function msDisplayOrder(panel) {
+  var list = msPanelList(panel);
+  if (panel !== 'unranked') return { names: list, dividerAt: -1 };
+  var byName = function (a, b) { return a.localeCompare(b); };
+  var relevant = list.filter(msIsLikelyRelevant).sort(byName);
+  var other = list.filter(function (n) { return !msIsLikelyRelevant(n); }).sort(byName);
+  return {
+    names: relevant.concat(other),
+    dividerAt: relevant.length > 0 && other.length > 0 ? relevant.length : -1
+  };
+}
+
 function msToggleEnabled(panel, name) {
   var k = msKey(panel, name);
   var bulk = msSelected.has(k) && msSelected.size > 1;
@@ -561,10 +587,17 @@ function msRenderList(panel) {
   var searchChanged = msLastSearchValue[panel] !== filter;
   msLastSearchValue[panel] = filter;
   container.innerHTML = '';
-  var names = msPanelList(panel);
+  var display = msDisplayOrder(panel);
+  var names = display.names;
   var firstMatchRow = null;
 
   names.forEach(function (name, idx) {
+    if (idx === display.dividerAt) {
+      var divider = document.createElement('div');
+      divider.className = 'pgp-row__divider';
+      divider.textContent = 'Other mods';
+      container.appendChild(divider);
+    }
     var isMatch = !!filter && name.toLowerCase().indexOf(filter) !== -1;
     var k = msKey(panel, name);
     var row = document.createElement('div');
@@ -615,7 +648,8 @@ function msRenderList(panel) {
 
     row.addEventListener('click', function (e) {
       if (e.shiftKey && msLastClicked && msLastClicked.panel === panel) {
-        var list = msPanelList(panel);
+        // Shift-range follows what's on screen (New Mods shows a grouped copy, not the array order).
+        var list = msDisplayOrder(panel).names;
         var a = list.indexOf(msLastClicked.name);
         var b = list.indexOf(name);
         var lo = Math.min(a, b), hi = Math.max(a, b);

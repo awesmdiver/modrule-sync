@@ -170,6 +170,20 @@ function msRenderReport() {
     exactList.appendChild(d);
   });
 
+  // Disabled mods (see match-engine.js's `disabled` bucket): one quiet line, list behind "show list",
+  // same pattern as the two matched buckets above. Hidden when there are none.
+  var disabledNames = msReport.disabled || [];
+  document.getElementById('bucketDisabled').classList.toggle('hidden', disabledNames.length === 0);
+  document.getElementById('bucketDisabledCount').textContent =
+    disabledNames.length + ' disabled mod' + (disabledNames.length === 1 ? '' : 's') + ' left as they are';
+  var disabledList = document.getElementById('bucketDisabledList');
+  disabledList.innerHTML = '';
+  disabledNames.slice().sort(function (a, b) { return a.localeCompare(b); }).forEach(function (name) {
+    var d = document.createElement('div');
+    d.textContent = name;
+    disabledList.appendChild(d);
+  });
+
   var normList = document.getElementById('bucketNormalizedList');
   normList.innerHTML = '';
   msReport.normalized.slice().sort(function (a, b) { return a.userName.localeCompare(b.userName); }).forEach(function (m) {
@@ -270,6 +284,18 @@ function msRenderReconcile() {
       nameEl.className = 'reconcile-row__name';
       nameEl.textContent = row.status === 'confirmed' ? (row.chosenAuthorName || top.authorName) : top.authorName;
       candDiv.appendChild(nameEl);
+
+      // Why an upgrade pair matched: "4k to 2k: an upgrade" (the resolution word is ignored when
+      // scoring, see match-engine.js scoreFor). Only for the candidate actually shown.
+      var shownName = nameEl.textContent;
+      var shownCand = row.candidates.filter(function (c) { return c.authorName === shownName; })[0];
+      if (shownCand && shownCand.resolutionChange) {
+        var rc = shownCand.resolutionChange;
+        var resNote = document.createElement('div');
+        resNote.className = 'reconcile-row__multi';
+        resNote.textContent = rc.from + ' to ' + rc.to + ': ' + (rc.upgrade ? 'an upgrade' : 'a smaller version');
+        candDiv.appendChild(resNote);
+      }
 
       if (row.status === 'pending' && row.candidates.length > 1) {
         var multi = document.createElement('div');
@@ -497,6 +523,8 @@ function initializeSortState() {
   rankedEntries.forEach(function (e) { msTags.set(e.name, e.tag); });
 
   var rankedSet = new Set(msRankedNames);
+  // Disabled mods are written back untouched by msBuildDownload, never shown as drag candidates.
+  var disabledSet = new Set(msReport.disabled || []);
   // Real data, director's own live testing (2026-09-06): of 1559 unranked mods in a real export, 497
   // were `patchable: false` in the user's own uploaded file -- vortex-collection-tools' own Load
   // Order Editor already determined, from real mesh/shader data, that these could never be patched
@@ -510,7 +538,7 @@ function initializeSortState() {
   // file -- exactly what pgpApplyImportedModrules's own "a name with no entry is left completely
   // untouched" already expects for a mod that was never a real patch candidate to begin with.
   msUnrankedNames = Object.keys(msUserRules).filter(function (name) {
-    if (rankedSet.has(name)) return false;
+    if (rankedSet.has(name) || disabledSet.has(name)) return false;
     var entry = msUserRules[name];
     return !(entry && entry.patchable === false);
   });
@@ -772,7 +800,7 @@ document.getElementById('sortContinueBtn').addEventListener('click', function ()
 function msBuildDownload() {
   var enabledObj = {};
   msEnabled.forEach(function (v, k) { enabledObj[k] = v; });
-  var finalRules = ModruleSyncEngine.buildFinalRules(msUserRules, msRankedNames, msUnrankedNames, enabledObj);
+  var finalRules = ModruleSyncEngine.buildFinalRules(msUserRules, msRankedNames, msUnrankedNames, enabledObj, msReport.disabled || []);
   var json = JSON.stringify(finalRules, null, 2);
   var blob = new Blob([json], { type: 'application/json' });
   if (msDownloadUrl) URL.revokeObjectURL(msDownloadUrl);

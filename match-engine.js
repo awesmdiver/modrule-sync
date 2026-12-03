@@ -131,6 +131,55 @@ var ModruleSyncEngine = (function () {
     return (2 * sumShared) / (sumA + sumB);
   }
 
+  // ---------- Scoring-only name cleanup (tier 3 only) ----------
+  // Real case, director's own files (2026-10-25): the player keeps "Tomato's Whiterun Remake - PBR -
+  // 4k ..." enabled (the 2k twin disabled), the author's file has "Whiterun Remake - PBR - 2k". The
+  // right pairing scored only ~60%: the owner word ("Tomato's") is unseen in the author's corpus, so
+  // it gets the HIGHEST idf weight, and 4k/2k is a non-shared token on each side. Both are naming
+  // decoration, not identity. These helpers are used ONLY inside scoreFor() below -- never by the
+  // exact/normalized tiers and never by anything written out (output keys are always the player's own
+  // untouched names, see buildFinalRules).
+  var RESOLUTION_RE = /(^|[^a-z0-9])([1248]k)(?=$|[^a-z0-9])/gi;
+  // A leading owner word with apostrophe-s ("Tomato's ", "Praedy's ") or a single leading word set off
+  // by a dash ("Vanaheimr - "). Single word only, so a real multi-word title isn't eaten.
+  var OWNER_PREFIX_RE = /^\s*(?:[^\s'’]+['’]s\s+|[^\s\-]+\s+-\s+)/i;
+
+  function stripResolution(name) {
+    return String(name).replace(RESOLUTION_RE, '$1 ');
+  }
+  function resolutionOf(name) {
+    var m = String(name).match(/(?:^|[^a-z0-9])([1248]k)(?=$|[^a-z0-9])/i);
+    return m ? m[1].toLowerCase() : null;
+  }
+  function hasOwnerPrefix(name) { return OWNER_PREFIX_RE.test(String(name)); }
+  function stripOwnerPrefix(name) { return String(name).replace(OWNER_PREFIX_RE, ''); }
+
+  // The tier-3 score: the best of (a) the plain weighted-token score with the resolution word dropped
+  // from both sides, and (b) the same with an owner prefix dropped from whichever side has one -- but
+  // only when the OTHER side doesn't. Two names with DIFFERENT owners ("Tomato's X" vs "Praedy's X")
+  // keep both prefixes, so they never score a perfect match off the shared title alone; two names
+  // with the SAME owner keep it too (it's simply a shared token then). Taking the max of (a) and (b)
+  // means dropping a prefix can only ever help a pair, never lower a score it already had.
+  function scoreFor(userName, authorName, idf) {
+    var u = stripResolution(userName);
+    var a = stripResolution(authorName);
+    var best = weightedTokenSimilarity(u, a, idf);
+    var uHas = hasOwnerPrefix(u), aHas = hasOwnerPrefix(a);
+    if (uHas !== aHas) {
+      var alt = weightedTokenSimilarity(uHas ? stripOwnerPrefix(u) : u, aHas ? stripOwnerPrefix(a) : a, idf);
+      if (alt > best) best = alt;
+    }
+    return best;
+  }
+
+  // "4k to 2k"-style note for a candidate, so the player can see WHY an upgrade pair matched. Only
+  // when both names carry a resolution word and they differ.
+  function resolutionChange(userName, authorName) {
+    var ur = resolutionOf(userName), ar = resolutionOf(authorName);
+    if (!ur || !ar || ur === ar) return null;
+    return { from: ur, to: ar, upgrade: parseInt(ur, 10) > parseInt(ar, 10) };
+  }
+
   function priorityOf(rulesObj, name) {
     var entry = rulesObj[name];
     return entry && typeof entry.priority === 'number' ? entry.priority : -1;
@@ -144,7 +193,7 @@ var ModruleSyncEngine = (function () {
   // The core matching pass. authorRules/userRules are plain objects keyed by mod name (the same shape
   // a real modrules.json has: {priority, enabled, meshesignored}, plus an OPTIONAL `patchable` field
   // -- see the newMods loop's own comment below). Every key in userRules ends up in AT MOST ONE of the
-  // four returned buckets -- exact, normalized, review, newMods -- never more than one, per the spec's
+  // returned buckets -- exact, normalized, review, newMods, disabled -- never more than one, per the spec's
   // own UI-flow section; a mod explicitly marked `patchable: false` that also found no real match is
   // the one case that lands in none of them at all (dropped, not a partition violation -- there's
   // nothing useful to do with it either way). Author-only entries (never matched at all) are simply
@@ -229,9 +278,21 @@ var ModruleSyncEngine = (function () {
     // that once the ACTIVE variant claimed that same author entry via removeCandidateEverywhere,
     // this row's own next-best candidate was a completely unrelated mod, dangling a wrong suggestion
     // for an entry that was never real to begin with.
-    afterTier2.filter(function (userName) {
-      return !(userRules[userName] && userRules[userName].patchable === false);
-    }).forEach(function (userName) {
+    // Director's own files (2026-10-25): a mod the player has DISABLED (`enabled: false`) is one
+    // PGPatcher doesn't patch, so it can never take a priority -- typically the older 2k twin of an
+    // enabled 4k. As a review row it only ever said "No candidate found..." (its author entry already
+    // claimed by the 4k) and invited a wrong match. It now skips tier 3 and New Mods entirely and lands
+    // in `disabled`, which buildFinalRules writes back exactly as the player's file had it (priority
+    // included). Only after tiers 1-2, so an exact/normalized match behaves exactly as before.
+    var disabled = [];
+    afterTier2 = afterTier2.filter(function (userName) {
+      var entry = userRules[userName];
+      if (entry && entry.patchable === false) return false;
+      if (entry && entry.enabled === false) { disabled.push(userName); return false; }
+      return true;
+    });
+
+    afterTier2.forEach(function (userName) {
       // Real bug found live (2026-09-06): userName went into weightedTokenSimilarity RAW, never
       // normalized first, so a typical user-side name like "Tomato's Whiterun Remake - PBR - 4k
       // 173747 2.3.1 2026" tokenizes with its trailing Nexus mod id/version/year as their own
@@ -244,7 +305,12 @@ var ModruleSyncEngine = (function () {
       var normalizedUserName = normalizeName(userName);
       var candidates = remainingArr
         .map(function (authorName) {
-          return { authorName: authorName, score: weightedTokenSimilarity(normalizedUserName, authorName, idf), priority: priorityOf(authorRules, authorName) };
+          return {
+            authorName: authorName,
+            score: scoreFor(normalizedUserName, authorName, idf),
+            priority: priorityOf(authorRules, authorName),
+            resolutionChange: resolutionChange(normalizedUserName, authorName),
+          };
         })
         .filter(function (c) { return c.score >= floor; })
         .sort(function (a, b) { return b.score - a.score; })
@@ -252,21 +318,12 @@ var ModruleSyncEngine = (function () {
 
       if (candidates.length > 0) {
         review.push({ userName: userName, candidates: candidates, status: 'pending', chosenAuthorName: null });
-      } else if (userRules[userName] && userRules[userName].patchable === false) {
-        // Real complaint, live (2026-09-06): the New Mods bucket was listing literally every
-        // unmatched mod, the vast majority of which can never take a real PGPatcher priority at all
-        // (plain followers, animations, quest mods -- no meshes or shaders whatsoever). ModruleSync
-        // itself has no way to know that -- it only ever reads modrules.json's own priority/enabled/
-        // meshesignored fields, never PGPatcher's real mesh/shader scan. `patchable` is an OPTIONAL
-        // field the real Load Order Editor can now stamp onto each entry when the end-user exports
-        // "for ModruleSync" instead of a plain modrules.json (vortex-collection-tools' own
-        // pgpatcherModruleSyncExportBtn) -- computed from the exact same hasMeshes-or-any-shader rule
-        // that editor already uses to decide what it displays at all. Explicitly `false` means real,
-        // known data says this mod can never be patched, so it's dropped entirely rather than listed
-        // as a drag candidate for a priority that would never do anything. A plain vanilla
-        // modrules.json (no `patchable` field on this entry, or missing entirely) falls through to
-        // the unfiltered behavior below -- this is a strictly optional, additive filter.
       } else {
+        // patchable:false entries never get here (filtered above). Real complaint, live (2026-09-06):
+        // New Mods listed every unmatched mod, most of which can never take a PGPatcher priority
+        // (no meshes or shaders). `patchable` is an OPTIONAL field vortex-collection-tools' Load
+        // Order Editor stamps on "Export for ModruleSync"; explicit `false` drops the mod entirely. A
+        // plain modrules.json (no field) is unfiltered.
         newMods.push(userName);
       }
     });
@@ -284,7 +341,7 @@ var ModruleSyncEngine = (function () {
     // manually search the full remaining pool themselves. `authorPool` is exactly that: every author
     // name tier 3 was allowed to consider (already excludes exact/normalized-claimed entries),
     // returned once so the UI can offer a live search across it without re-deriving this set itself.
-    return { exact: exact, normalized: normalized, review: review, newMods: newMods, authorPool: remainingArr.slice().sort() };
+    return { exact: exact, normalized: normalized, review: review, newMods: newMods, disabled: disabled, authorPool: remainingArr.slice().sort() };
   }
 
   // Called once a reconciliation row is confirmed -- removes that author name from every OTHER still-
@@ -305,8 +362,12 @@ var ModruleSyncEngine = (function () {
   // (not a literal copy of the author's raw priority integers -- those only ever drove sort ORDER,
   // see app.js), and enabled/meshesignored stay whatever the end-user's own file already had unless
   // the sort screen's own toggle explicitly changed one (enabledOverrides).
-  function buildFinalRules(userRules, rankedNames, unrankedNames, enabledOverrides) {
+  // `keepAsIsNames` (optional): names written back exactly as the player's own file has them --
+  // priority, enabled, meshesignored all untouched (the report's `disabled` bucket). Appended after
+  // ranked/unranked so every other entry's position and bytes are unchanged.
+  function buildFinalRules(userRules, rankedNames, unrankedNames, enabledOverrides, keepAsIsNames) {
     enabledOverrides = enabledOverrides || {};
+    keepAsIsNames = keepAsIsNames || [];
     var out = {};
     var total = rankedNames.length;
 
@@ -326,6 +387,15 @@ var ModruleSyncEngine = (function () {
     unrankedNames.forEach(function (name) {
       var f = fieldsFor(name);
       out[name] = { priority: -1, enabled: f.enabled, meshesignored: f.meshesignored };
+    });
+    keepAsIsNames.forEach(function (name) {
+      if (Object.prototype.hasOwnProperty.call(out, name)) return;
+      var existing = userRules[name] || {};
+      out[name] = {
+        priority: typeof existing.priority === 'number' ? existing.priority : -1,
+        enabled: existing.enabled !== undefined ? !!existing.enabled : true,
+        meshesignored: existing.meshesignored !== undefined ? !!existing.meshesignored : false,
+      };
     });
     return out;
   }
@@ -353,9 +423,14 @@ var ModruleSyncEngine = (function () {
     tokenize: tokenize,
     computeIdf: computeIdf,
     weightedTokenSimilarity: weightedTokenSimilarity,
+    scoreFor: scoreFor,
+    resolutionChange: resolutionChange,
     buildMatchReport: buildMatchReport,
     removeCandidateEverywhere: removeCandidateEverywhere,
     buildFinalRules: buildFinalRules,
     parseModrulesJson: parseModrulesJson,
   };
 })();
+
+// Lets the engine tests load this file under Node; no effect in the browser.
+if (typeof module !== 'undefined' && module.exports) module.exports = ModruleSyncEngine;
